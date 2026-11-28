@@ -419,6 +419,8 @@ Liquidation.Modules.Fun = FunModule
 --// Visual Module //--
 local VisualModule = loadModule("Visual");
 Liquidation.Modules.Visual = VisualModule
+local ExpansionModule = loadModule("Expansion")
+Liquidation.Modules.Expansion = ExpansionModule
 
 --// ═══════════════════════════════ //--
 --//        SURVIVOR TAB            //--
@@ -1573,8 +1575,9 @@ AdvancedESPGroup:CreateToggle({
 
 SurvivorModule.Advanced.CreateUI(Window)
 SurvivorModule.ModuleRage.CreateUI(Window)
+ExpansionModule.CreateUI(Window)
 
 Liquidation.Window = Window
 Liquidation.Library = LiquidationLib
-Liquidation.Modules = {Survivor = SurvivorModule, Killer = KillerModule, Movement = MovementModule, Fun = FunModule, Visual = VisualModule}
+Liquidation.Modules = {Survivor = SurvivorModule, Killer = KillerModule, Movement = MovementModule, Fun = FunModule, Visual = VisualModule, Expansion = ExpansionModule}
 return Liquidation
