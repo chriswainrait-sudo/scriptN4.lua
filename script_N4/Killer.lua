@@ -1747,7 +1747,9 @@ local SpearAimBot = (function()
 local enabled, active = false, true
 local player, rs = Liquidation.Player, Liquidation.Services.ReplicatedStorage
 local env = getgenv and getgenv() or _G
-local hookKey = "LiquidationVeilSpearHookV1"
+local previous = env.LiquidationVeilSpearHookV1
+if type(previous) == "table" then previous.Handler, previous.Remote = nil, nil end
+local hookKey = "LiquidationVeilSpearHookV2"
 local H = env[hookKey]
 if type(H) ~= "table" then H = {}; env[hookKey] = H end
 local remote, listener, resetListener, predictor, oldPredict, predictWrapper, handler
@@ -1760,37 +1762,41 @@ local function sameDirection(a, b)
 return vector(a) and vector(b) and (a - b).Magnitude < 0.001
 end
 local function solve(origin, target, velocity, power, acceleration, maxTime, offset)
-if not vector(origin) or not vector(target) or not vector(velocity) or not vector(acceleration) or not finite(power) or power <= 0 or not finite(maxTime) or maxTime <= 0 then return end
+if not vector(origin) or not vector(target) or not vector(velocity) or not vector(acceleration) or not finite(power) or power <= 0 or not finite(maxTime) or maxTime <= 0 then return {} end
 local relative = target - origin
-if relative.Magnitude <= offset + 0.05 then return end
+if relative.Magnitude <= offset + 0.05 then return {} end
 local function errorAt(t)
 local displacement = relative + velocity * t - acceleration * (0.5 * t * t)
 local reach = power * t + offset
 return displacement:Dot(displacement) - reach * reach
 end
+local solutions = {}
 local previousTime, previousError = 0, errorAt(0)
-for i = 1, 128 do
-local t = maxTime * (i / 128)^2
+for i = 1, 256 do
+local t = maxTime * (i / 256)^2
 local currentError = errorAt(t)
-if previousError >= 0 and currentError <= 0 then
-local low, high = previousTime, t
+if previousError * currentError <= 0 then
+local low, high, sign = previousTime, t, previousError >= 0
 for _ = 1, 28 do
-local middle = (low + high) * 0.5
-if errorAt(middle) > 0 then low = middle else high = middle end
+local middle = (low + high) * .5
+if (errorAt(middle) >= 0) == sign then low = middle else high = middle end
 end
-local time = (low + high) * 0.5
-local displacement = relative + velocity * time - acceleration * (0.5 * time * time)
-if displacement.Magnitude > 0.001 then return displacement.Unit, time end
-return
+local time = (low + high) * .5
+local displacement = relative + velocity * time - acceleration * (.5 * time * time)
+if displacement.Magnitude > .001 and (#solutions == 0 or math.abs(solutions[#solutions].Time-time) > .001) then
+solutions[#solutions+1] = {Direction=displacement.Unit, Time=time}
+end
 end
 previousTime, previousError = t, currentError
 end
+return solutions
 end
 local function clearPath(origin, direction, power, time, piercing, character)
 if piercing or not world or type(world.cast) ~= "function" then return true end
 local launch = origin + direction * spawnOffset
+if world.cast(origin, launch, character) then return false end
 local previous = launch
-local steps = math.clamp(math.ceil(time / 0.05), 2, 80)
+local steps = math.clamp(math.ceil(time / 0.025), 2, 160)
 for i = 1, steps do
 local t = time * i / steps
 local position = launch + direction * power * t + gravity * (0.5 * t * t)
@@ -1812,8 +1818,9 @@ local d = (root.Position - origin).Magnitude
 if d < distance then
 local velocity = root.AssemblyLinearVelocity
 if not vector(velocity) then velocity = Vector3.zero end
-local direction, time = solve(origin, root.Position, velocity, power, gravity, lifetime, spawnOffset)
-if direction and clearPath(origin, direction, power, time, piercing, character) then best, distance = direction, d end
+for _,solution in ipairs(solve(origin, root.Position, velocity, power, gravity, lifetime, spawnOffset)) do
+if clearPath(origin, solution.Direction, power, solution.Time, piercing, character) then best, distance = solution.Direction, d; break end
+end
 end
 end
 end
@@ -1827,7 +1834,7 @@ local capture = pending
 local index
 if capture and os.clock() - capture.At <= 0.25 and capture.Character == character then
 for i = 1, args.n do
-if sameDirection(args[i], capture.Direction) then
+if sameDirection(args[i], capture.Direction) or sameDirection(args[i], capture.OriginalDirection) then
 if index then return end
 index = i
 end
@@ -1843,16 +1850,12 @@ return
 end
 local origin = capture and capture.Origin or camera.CFrame.Position
 local power = capture and capture.Speed or lastSpeed or speed
-local piercing = character:GetAttribute("EmpoweredSpear") ~= nil
+local piercing = character:GetAttribute("EmpoweredSpear") == true
 if capture then piercing = capture.Piercing end
-local direction = choose(origin, power, piercing)
+local direction = capture and capture.Chosen or choose(origin, power, piercing)
 if not direction then return end
 args[index] = direction
-if capture and oldPredict and predictor and predictor.predict == predictWrapper then
-local preview = table.clone(capture.Args)
-preview[4] = direction
-pcall(oldPredict, table.unpack(preview, 1, preview.n))
-end
+pending = nil
 return true
 end
 local function find(path)
@@ -1872,10 +1875,13 @@ if not predictor or type(predictor.predict) ~= "function" then predictor = nil; 
 oldPredict = predictor.predict
 predictWrapper = function(...)
 local args = table.pack(...)
-if enabled and active and args[1] == player.Character and vector(args[3]) and vector(args[4]) and finite(args[5]) then
-pending = {At = os.clock(), Character = args[1], Origin = args[3], Direction = args[4], Speed = math.clamp(args[5] * speed, 1, speed), Piercing = args[6] == true, Args = args}
+if enabled and active and isKillerTeam() and args[1] == player.Character and vector(args[3]) and vector(args[4]) and finite(args[5]) then
+local power = math.clamp(args[5] * speed, 1, speed)
+local chosen = choose(args[3], power, args[6] == true)
+pending = {At=os.clock(), Character=args[1], Origin=args[3], OriginalDirection=args[4], Direction=chosen or args[4], Chosen=chosen, Speed=power, Piercing=args[6]==true}
+if chosen then args[4]=chosen end
 end
-return oldPredict(...)
+return oldPredict(table.unpack(args,1,args.n))
 end
 predictor.predict = predictWrapper
 end
@@ -1885,10 +1891,17 @@ if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" t
 local wrap = type(newcclosure) == "function" and newcclosure or function(f) return f end
 local nextCall
 local replacement = wrap(function(self, ...)
-if getnamecallmethod() == "FireServer" and self == H.Remote and H.Handler then
+local method = getnamecallmethod()
+if method == "FireServer" and self == H.Remote and H.Handler then
 local args = table.pack(...)
 local ok, changed = pcall(H.Handler, args)
+if type(setnamecallmethod) == "function" then
+setnamecallmethod(method)
 if ok and changed then return nextCall(self, table.unpack(args, 1, args.n)) end
+else
+if ok and changed then return H.Forward(self, table.unpack(args, 1, args.n)) end
+return H.Forward(self, ...)
+end
 end
 return nextCall(self, ...)
 end)
@@ -1909,6 +1922,7 @@ end
 local function Enable()
 if enabled then return true end
 remote = find("Remotes.Killers.Veil.Spearthrow")
+if remote then H.Forward = remote.FireServer end
 if not remote or not remote:IsA("RemoteEvent") or not installHook() then warn("[Liquidation] Spear AimBot: remote or hookmetamethod unavailable"); return false end
 local mathModule = requireTable("Modules.Killers.Veil.SpearMath")
 if mathModule then
@@ -2170,8 +2184,8 @@ function Killer.Init(nxs)
     end)
 
     local SpearAimbotToggle = Tabs.Killer:AddToggle("SpearAimbot", {
-        Title = "Spear AimBot (Veil)",
-        Description = "Predicts survivor movement and compensates for spear drop when throwing.",
+        Title = "Spear Silent Aim (Veil)",
+        Description = "Aims throws at the nearest reachable survivor and selects a clear arc over obstacles.",
         Default = false
     })
 
@@ -2252,6 +2266,7 @@ Killer.AbysswalkerCorrupt = AbysswalkerCorrupt;
 Killer.UseFakeSaw = UseFakeSaw;
 Killer.AntiBlind = AntiBlind;
 Killer.SpearAimBot = SpearAimBot;
+Killer.SpearSilentAim = SpearAimBot;
 Killer.ActivateMaskPower = activateMaskPower;
 
 return Killer
