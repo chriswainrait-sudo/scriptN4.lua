@@ -1744,19 +1744,20 @@ end)()
 -- SPEAR AIMBOT --
 
 local SpearAimBot = (function()
-local enabled, active = false, true
-local player, rs = Liquidation.Player, Liquidation.Services.ReplicatedStorage
-local env = getgenv and getgenv() or _G
-local previous = env.LiquidationVeilSpearHookV1
-if type(previous) == "table" then previous.Handler, previous.Remote = nil, nil end
-local hookKey = "LiquidationVeilSpearHookV2"
-local H = env[hookKey]
-if type(H) ~= "table" then H = {}; env[hookKey] = H end
-local remote, listener, resetListener, predictor, oldPredict, predictWrapper, handler
-local pending, lastSpeed, unsupported = nil, nil, false
-local lastThrow
-local status = {State="disabled"}
-local speed, gravity, lifetime, spawnOffset = 165, Vector3.new(0, -98.1, 0), 4, 3
+local enabled,active=false,true
+local player,rs=Liquidation.Player,Liquidation.Services.ReplicatedStorage
+local env=getgenv and getgenv()or _G
+for _,key in ipairs({'LiquidationVeilSpearHookV1','LiquidationVeilSpearHookV2'})do
+local old=env[key];if type(old)=='table'then old.Handler,old.Remote,old.StateHandler,old.StateRemote=nil,nil,nil,nil end
+end
+local hookKey='LiquidationVeilSpearHookV3'
+local H=env[hookKey];if type(H)~='table'then H={};env[hookKey]=H end
+local remote,stateRemote,listener,resetListener,predictor,oldPredict,predictWrapper,handler,stateHandler
+local charge,lastThrow
+local predictions={}
+local status={State='disabled'}
+local speed,gravity,lifetime,spawnOffset=165,Vector3.new(0,-98.1,0),4,3
+local hitsNeeded=2
 local world
 local function finite(n) return type(n) == "number" and n == n and math.abs(n) < 1e8 end
 local function vector(v) return typeof(v) == "Vector3" and finite(v.X) and finite(v.Y) and finite(v.Z) end
@@ -1828,15 +1829,12 @@ end
 end
 return best
 end
-local function shape(value, depth)
-local kind=typeof(value)
-if kind~='table'or depth>=2 then return kind end
-local fields={}
-for key,item in pairs(value)do
-if type(key)=='string'or type(key)=='number'then fields[#fields+1]=tostring(key)..':'..shape(item,depth+1)end
-if #fields>=16 then break end
+local function find(path)
+local object=rs;for name in path:gmatch('[^.]+')do object=object and object:FindFirstChild(name)end;return object
 end
-table.sort(fields);return '{'..table.concat(fields,',')..'}'
+local function requireTable(path)
+local object=find(path);if not object or not object:IsA('ModuleScript')then return end
+local ok,value=pcall(require,object);return ok and type(value)=='table'and value or nil
 end
 local function saveStatus()
 env.LiquidationVeilSpearStatus=status
@@ -1846,140 +1844,118 @@ if type(makefolder)=='function'then pcall(makefolder,'Liquidation');pcall(makefo
 writefile('Liquidation/N4/spear-status.json',game:GetService('HttpService'):JSONEncode(status))
 end)
 end
+local function observeState(args)
+if not enabled or not active then return end
+if args[1]=='charge'and finite(args[2])and finite(args[3])then
+local character=player.Character
+charge={Sequence=args[2],StartedAt=args[3],Character=character,Piercing=character and (tonumber(character:GetAttribute('VeilSpecialHits'))or 0)>=hitsNeeded}
+elseif args[1]=='cancel'and charge and charge.Sequence==args[2]then charge=nil end
+end
 local function rewrite(args)
 if not enabled or not active or not isKillerTeam()then return end
+local packet=args[1]
+if type(packet)~='table'or not vector(packet.Direction)or not vector(packet.Origin)or not finite(packet.Sequence)or not finite(packet.Time)or not finite(packet.ReleasedAt)then return end
 local character=player.Character
-local capture=pending
-if not character or not capture or capture.Character~=character or os.clock()-capture.At>.4 then return end
-local matches={}
-local function inspect(value,path,depth)
-if sameDirection(value,capture.Direction)then matches[#matches+1]=path;return end
-if type(value)=='table'and depth<2 then
-for key,item in pairs(value)do
-if type(key)=='string'or type(key)=='number'then
-local child=table.clone(path);child[#child+1]=key;inspect(item,child,depth+1)
+local charging=charge
+if not charging or charging.Character~=character or charging.Sequence~=packet.Sequence then
+status={State='original throw preserved; waiting for a new charge',Sequence=packet.Sequence};saveStatus();return
 end
-end
-end
-end
-for i=1,args.n do inspect(args[i],{i},0)end
-if #matches~=1 then
-status={State='original request preserved',Matches=#matches,Arguments={}}
-for i=1,args.n do status.Arguments[i]=shape(args[i],0)end
-if not unsupported then
-unsupported=true;saveStatus()
-warn('[Liquidation] Spear Silent Aim: throw direction was not uniquely identified; original throw preserved')
-end
-pending=nil;return
-end
-local direction=choose(capture.Origin,capture.Speed,capture.Piercing)
-if not vector(direction)or math.abs(direction.Magnitude-1)>.001 then pending=nil;return end
-local path=matches[1]
-local destination=args
-for i=1,#path-1 do
-local key=path[i];local clone=table.clone(destination[key]);destination[key]=clone;destination=clone
-end
-destination[path[#path]]=direction
-lastThrow={At=os.clock(),Sequence=capture.Sequence,Character=character}
-status={State='modified throw sent',Sequence=capture.Sequence,DirectionPath=table.concat(path,'.')}
-pending=nil
+local duration=packet.ReleasedAt-charging.StartedAt
+if not finite(duration)or duration<=0 or duration>8 then return end
+local power=math.clamp(duration*speed,1,speed)
+local direction=choose(packet.Origin,power,duration>=2 and charging.Piercing)
+charge=nil
+if not vector(direction)or math.abs(direction.Magnitude-1)>.001 then return end
+local copy=table.clone(packet);copy.Direction=direction;args[1]=copy
+predictions[packet.Sequence]={Character=character,Time=packet.Time,At=os.clock(),Origin=packet.Origin,Original=packet.Direction,Direction=direction}
+lastThrow={At=os.clock(),Sequence=packet.Sequence,Character=character}
+status={State='modified throw sent',Sequence=packet.Sequence,Power=power,DirectionPath='1.Direction'}
+env.LiquidationVeilSpearStatus=status
 return true
 end
-local function find(path)
-local object = rs
-for name in path:gmatch("[^.]+") do object = object and object:FindFirstChild(name) end
-return object
-end
-local function requireTable(path)
-local object = find(path)
-if not object or not object:IsA("ModuleScript") then return end
-local ok, value = pcall(require, object)
-return ok and type(value) == "table" and value or nil
-end
 local function attachPredictor()
-predictor = requireTable("Modules.World.ProjectileVisualsClient")
-if not predictor or type(predictor.predict) ~= "function" then predictor = nil; return end
-oldPredict = predictor.predict
-predictWrapper = function(...)
-local args = table.pack(...)
-if enabled and active and isKillerTeam() and args[1] == player.Character and vector(args[3]) and vector(args[4]) and finite(args[5]) then
-pending={At=os.clock(),Character=args[1],Sequence=args[2],Origin=args[3],Direction=args[4],Speed=math.clamp(args[5]*speed,1,speed),Piercing=args[6]==true}
+predictor=requireTable('Modules.World.ProjectileVisualsClient')
+if not predictor or type(predictor.predict)~='function'then predictor=nil;return end
+oldPredict=predictor.predict
+predictWrapper=function(...)
+local args=table.pack(...)
+local shot=predictions[args[2]]
+if enabled and active and shot and args[1]==shot.Character and args[1]==player.Character and os.clock()-shot.At<.75 and sameDirection(args[3],shot.Origin)and sameDirection(args[4],shot.Original)and finite(args[7])and math.abs(args[7]-shot.Time)<.001 then
+args[4]=shot.Direction;predictions[args[2]]=nil
 end
-return oldPredict(...)
+return oldPredict(table.unpack(args,1,args.n))
 end
-predictor.predict = predictWrapper
+predictor.predict=predictWrapper
 end
 local function installHook()
 if H.Installed then return true end
-if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return false end
-local wrap = type(newcclosure) == "function" and newcclosure or function(f) return f end
+if type(hookmetamethod)~='function'or type(getnamecallmethod)~='function'then return false end
+local wrap=type(newcclosure)=='function'and newcclosure or function(f)return f end
 local nextCall
-local replacement = wrap(function(self, ...)
-local method = getnamecallmethod()
-if method == "FireServer" and self == H.Remote and H.Handler then
-local args = table.pack(...)
-local ok, changed = pcall(H.Handler, args)
-if type(setnamecallmethod) == "function" then
+local replacement=wrap(function(self,...)
+local method=getnamecallmethod()
+if method=='FireServer'and(self==H.Remote or self==H.StateRemote)then
+local args=table.pack(...)
+local changed=false
+if self==H.StateRemote and H.StateHandler then pcall(H.StateHandler,args)
+elseif self==H.Remote and H.Handler then local ok,result=pcall(H.Handler,args);changed=ok and result==true end
+if type(setnamecallmethod)=='function'then
 setnamecallmethod(method)
-if ok and changed then return nextCall(self, table.unpack(args, 1, args.n)) end
-else
-if ok and changed then return H.Forward(self, table.unpack(args, 1, args.n)) end
-return H.Forward(self, ...)
+if changed then return nextCall(self,table.unpack(args,1,args.n))end
+return nextCall(self,...)
+elseif type(H.Forward)=='function'then
+if changed then return H.Forward(self,table.unpack(args,1,args.n))end
+return H.Forward(self,...)
 end
 end
-return nextCall(self, ...)
+return nextCall(self,...)
 end)
-local ok, original = pcall(hookmetamethod, game, "__namecall", replacement)
-if not ok or type(original) ~= "function" then return false end
-nextCall, H.Installed = original, true
-return true
+local ok,original=pcall(hookmetamethod,game,'__namecall',replacement)
+if not ok or type(original)~='function'then return false end
+nextCall=original;H.Installed=true;return true
 end
 local function Disable()
-enabled = false
-Liquidation.States.SpearAimbotEnabled = false
-if H.Handler == handler then H.Handler, H.Remote = nil, nil end
-if listener then listener:Disconnect(); listener = nil end
-if resetListener then resetListener:Disconnect(); resetListener = nil end
-if predictor and predictor.predict == predictWrapper then predictor.predict = oldPredict end
-predictor, oldPredict, predictWrapper, pending, lastSpeed, lastThrow = nil, nil, nil, nil, nil, nil
-status.State="disabled";env.LiquidationVeilSpearStatus=status
+enabled=false;Liquidation.States.SpearAimbotEnabled=false
+if H.Handler==handler then H.Handler,H.Remote,H.StateHandler,H.StateRemote=nil,nil,nil,nil end
+if listener then listener:Disconnect();listener=nil end
+if resetListener then resetListener:Disconnect();resetListener=nil end
+if predictor and predictor.predict==predictWrapper then predictor.predict=oldPredict end
+predictor,oldPredict,predictWrapper,charge,lastThrow=nil,nil,nil,nil,nil;table.clear(predictions)
+status.State='disabled';env.LiquidationVeilSpearStatus=status
 end
 local function Enable()
 if enabled then return true end
-remote = find("Remotes.Killers.Veil.Spearthrow")
-if remote then H.Forward = remote.FireServer end
-if not remote or not remote:IsA("RemoteEvent") or not installHook() then warn("[Liquidation] Spear AimBot: remote or hookmetamethod unavailable"); return false end
-local mathModule = requireTable("Modules.Killers.Veil.SpearMath")
+remote=find('Remotes.Killers.Veil.Spearthrow');stateRemote=find('Remotes.Killers.Veil.SpearState')
+if not remote or not stateRemote or not remote:IsA('RemoteEvent')or not stateRemote:IsA('RemoteEvent')then return false end
+H.Forward=remote.FireServer
+if not installHook()then return false end
+local mathModule=requireTable('Modules.Killers.Veil.SpearMath')
 if mathModule then
-if finite(mathModule.Speed) and mathModule.Speed > 0 then speed = mathModule.Speed end
-if vector(mathModule.Gravity) then gravity = mathModule.Gravity end
-if finite(mathModule.MaxLife) and mathModule.MaxLife > 0 then lifetime = mathModule.MaxLife end
-if finite(mathModule.SpawnOffset) and mathModule.SpawnOffset >= 0 then spawnOffset = mathModule.SpawnOffset end
+if finite(mathModule.Speed)and mathModule.Speed>0 then speed=mathModule.Speed end
+if vector(mathModule.Gravity)then gravity=mathModule.Gravity end
+if finite(mathModule.MaxLife)and mathModule.MaxLife>0 then lifetime=mathModule.MaxLife end
+if finite(mathModule.SpawnOffset)and mathModule.SpawnOffset>=0 then spawnOffset=mathModule.SpawnOffset end
+if finite(mathModule.SpecialHitsNeeded)then hitsNeeded=mathModule.SpecialHitsNeeded end
 end
-world = requireTable("Modules.Killers.Veil.SpearWorld")
-enabled, active, unsupported = true, true, false
-status={State="ready"};env.LiquidationVeilSpearStatus=status
-Liquidation.States.SpearAimbotEnabled = true
-handler, H.Remote = rewrite, remote
-H.Handler = handler
+world=requireTable('Modules.Killers.Veil.SpearWorld')
+enabled,active=true,true;handler,stateHandler=rewrite,observeState
+H.Handler,H.Remote,H.StateHandler,H.StateRemote=handler,remote,stateHandler,stateRemote
+status={State='ready'};env.LiquidationVeilSpearStatus=status
 attachPredictor()
-resetListener = player.CharacterRemoving:Connect(function() pending, lastSpeed, lastThrow = nil, nil, nil end)
-local state = find("Remotes.Killers.Veil.SpearState")
-if state and state:IsA("RemoteEvent") then
-listener = state.OnClientEvent:Connect(function(action, packet)
+resetListener=player.CharacterRemoving:Connect(function()charge,lastThrow=nil,nil;table.clear(predictions)end)
+listener=stateRemote.OnClientEvent:Connect(function(action,packet)
 if type(packet)~='table'then return end
 if action=='launch'and packet.Source==player.Character then
-if finite(packet.Speed)and packet.Speed>=1 and packet.Speed<=speed then lastSpeed=packet.Speed end
-if lastThrow and(packet.Sequence==lastThrow.Sequence or packet.Source==lastThrow.Character)then status.State='server launch confirmed';saveStatus();lastThrow=nil end
-elseif action=='reject'and lastThrow and os.clock()-lastThrow.At<2 and(packet.Sequence==lastThrow.Sequence or packet.Sequence==nil)then
+if lastThrow and packet.Sequence==lastThrow.Sequence then status.State='server launch confirmed';saveStatus();lastThrow=nil end
+elseif action=='reject'and lastThrow and packet.Sequence==lastThrow.Sequence and os.clock()-lastThrow.At<2 then
 status.State='server rejected modified throw';status.Reason=tostring(packet.Reason or packet.Message or packet.Code or 'not supplied');saveStatus();lastThrow=nil
 warn('[Liquidation] Spear Silent Aim: server rejected throw ('..status.Reason..'); see Liquidation/N4/spear-status.json')
 end
+for seq,shot in pairs(predictions)do if os.clock()-shot.At>.75 then predictions[seq]=nil end end
 end)
-end
 return true
 end
-return {Enable = Enable, Disable = Disable, IsEnabled = function() return enabled end, Toggle = function() active = not active; return active end}
+return {Enable=Enable,Disable=Disable,IsEnabled=function()return enabled end,Toggle=function()active=not active;return active end}
 end)()
 
 -- MASK POWERS --
