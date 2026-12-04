@@ -1060,383 +1060,179 @@ local NoSlowdown = (function()
 end)()
 
 local AutoParry = (function()
-    local spamActive = false
-    local RANGE = 10
-    local teamListeners = {}
-    local animConnections = {}
-    local playerAddedConn = nil
-    local playerRemovingConn = nil
-
-    local AttackAnimations = {
-         "rbxassetid://110355011987939",
-         "rbxassetid://139369275981139",
-         "rbxassetid://117042998468241",
-         "rbxassetid://133963973694098",
-         "rbxassetid://113255068724446",
-         "rbxassetid://74968262036854",
-         "rbxassetid://118907603246885",
-         "rbxassetid://78432063483146",
-         "rbxassetid://129784271201071",
-         "rbxassetid://122812055447896",
-         "rbxassetid://138720291317243",
-         "rbxassetid://106871536134254", 
-         "rbxassetid://109402730355822", 
-         "rbxassetid://111920872708571",
-         "rbxassetid://105374834496520",
-         "rbxassetid://137795837089724",
-         "rbxassetid://121216847022485"
-    }
-
-    local AttackAnimationsLookup = {}
-    for _, animId in ipairs(AttackAnimations) do
-        AttackAnimationsLookup[animId] = true
+    local enabled, generation, range = false, 0, 10
+    local players, run, rs = Liquidation.Services.Players, Liquidation.Services.RunService, Liquidation.Services.ReplicatedStorage
+    local localPlayer = Liquidation.Player
+    local records, connections, pending, contexts = {}, {}, {}, {}
+    local pressed, releaseInput, nextInput = false, nil, 0
+    local keybinds
+    local ids = {}
+    for _,id in ipairs({'110355011987939','139369275981139','117042998468241','133963973694098','113255068724446','74968262036854','118907603246885','78432063483146','129784271201071','122812055447896','138720291317243','106871536134254','109402730355822','111920872708571','105374834496520','137795837089724','121216847022485','113691709436161'})do ids[id]=true end
+    local function disconnect(list)for _,c in ipairs(list)do Liquidation.safeDisconnect(c)end;table.clear(list)end
+    local function root(character)return character and character:FindFirstChild('HumanoidRootPart')end
+    local function killer(player,character)
+        return character and (character:HasTag('Killer') or player.Team and player.Team.Name:lower():find('killer',1,true))
     end
-
-    local function PerformParry()
-        if spamActive then return end
-        spamActive = true
-        Liquidation.Services.VirtualInputManager:SendMouseButtonEvent(0, 0, 1, true, game, 0)
-        task.spawn(function()
-            task.wait()
-            Liquidation.Services.VirtualInputManager:SendMouseButtonEvent(0, 0, 1, false, game, 0)
-            spamActive = false
-        end)
+    local function attackName(name)
+        name=tostring(name):lower()
+        return name:find('attack',1,true)or name:find('swing',1,true)or name:find('slash',1,true)or name:find('lunge',1,true)or name:find('windup',1,true)
     end
-
-    local function isInRange(targetCharacter)
-        local myChar = Liquidation.Player.Character
-        if not myChar then return false end
-        local myRoot = myChar:FindFirstChild("HumanoidRootPart")
-        local targetRoot = targetCharacter:FindFirstChild("HumanoidRootPart")
-        if not myRoot or not targetRoot then return false end
-        return (myRoot.Position - targetRoot.Position).Magnitude <= RANGE
+    local function addId(value)
+        if type(value)=='string'or type(value)=='number'then local id=tostring(value):match('%d+');if id then ids[id]=true end end
     end
-
-    local function disconnectPlayer(player)
-        if animConnections[player] then
-            for _, conn in ipairs(animConnections[player]) do
-                pcall(function() conn:Disconnect() end)
-            end
-            animConnections[player] = nil
-        end
-    end
-
-    local function connectCharacter(player, character)
-        disconnectPlayer(player)
-        if player == Liquidation.Player then return end
-
-        animConnections[player] = {}
-
-        local function onAnimPlayed(animTrack)
-            if not Liquidation.States.AutoParryEnabled then return end
-            if not isSurvivorTeam() then return end
-
-            local animId = animTrack.Animation and animTrack.Animation.AnimationId
-            if animId and AttackAnimationsLookup[animId] then
-                if isInRange(character) then
-                    PerformParry()
+    local function discover()
+        if type(getgc)~='function'then return end
+        local ok,objects=pcall(getgc,true);if not ok then return end
+        local found={}
+        local token=generation
+        for i,object in ipairs(objects)do
+            if not enabled or token~=generation then return end
+            if type(object)=='table'then
+                if rawget(object,'parryEvent')and rawget(object,'tool')and rawget(object,'character')==localPlayer.Character then found[#found+1]=object end
+                local animations,attack=rawget(object,'animations'),rawget(object,'attack')
+                if type(animations)=='table'and rawget(object,'burst')then
+                    for id,on in pairs(animations)do if on==true then addId(id)end end
                 end
-            end
-        end
-
-        local function tryConnect()
-            local humanoid = character:FindFirstChildOfClass("Humanoid")
-            if not humanoid then return end
-
-            local animator = humanoid:FindFirstChildOfClass("Animator")
-            if not animator then
-                local waitConn
-                waitConn = humanoid.ChildAdded:Connect(function(child)
-                    if child:IsA("Animator") then
-                        waitConn:Disconnect()
-                        local animPlayedConn = child.AnimationPlayed:Connect(onAnimPlayed)
-                        table.insert(animConnections[player], animPlayedConn)
-                    end
-                end)
-                table.insert(animConnections[player], waitConn)
-                return
-            end
-
-            local animPlayedConn = animator.AnimationPlayed:Connect(onAnimPlayed)
-            table.insert(animConnections[player], animPlayedConn)
-        end
-
-        tryConnect()
-
-        local charAddedConn = player.CharacterAdded:Connect(function(newChar)
-            task.wait(0.1)
-            if Liquidation.States.AutoParryEnabled then
-                connectCharacter(player, newChar)
-            end
-        end)
-        table.insert(animConnections[player], charAddedConn)
-    end
-
-    local function connectAllPlayers()
-        for _, player in ipairs(Liquidation.Services.Players:GetPlayers()) do
-            if player ~= Liquidation.Player and player.Character then
-                connectCharacter(player, player.Character)
-            elseif player ~= Liquidation.Player then
-                animConnections[player] = {}
-                local charConn = player.CharacterAdded:Connect(function(char)
-                    task.wait(0.1)
-                    connectCharacter(player, char)
-                end)
-                table.insert(animConnections[player], charConn)
-            end
-        end
-
-        playerAddedConn = Liquidation.Services.Players.PlayerAdded:Connect(function(player)
-            animConnections[player] = {}
-            local conn = player.CharacterAdded:Connect(function(char)
-                task.wait(0.1)
-                connectCharacter(player, char)
-            end)
-            table.insert(animConnections[player], conn)
-        end)
-
-        playerRemovingConn = Liquidation.Services.Players.PlayerRemoving:Connect(function(player)
-            disconnectPlayer(player)
-        end)
-    end
-
-    local function disconnectAll()
-        for player, _ in pairs(animConnections) do
-            disconnectPlayer(player)
-        end
-        animConnections = {}
-        if playerAddedConn then playerAddedConn:Disconnect(); playerAddedConn = nil end
-        if playerRemovingConn then playerRemovingConn:Disconnect(); playerRemovingConn = nil end
-    end
-
-    local function setupAutoParry()
-        disconnectAll()
-        if Liquidation.States.AutoParryEnabled and isSurvivorTeam() then
-            connectAllPlayers()
-        end
-    end
-
-    local function Enable()
-        if Liquidation.States.AutoParryEnabled then return end
-        Liquidation.States.AutoParryEnabled = true
-
-        for _, listener in ipairs(teamListeners) do
-            if type(listener) == "table" then
-                for _, conn in ipairs(listener) do
-                    Liquidation.safeDisconnect(conn)
-                end
-            else
-                Liquidation.safeDisconnect(listener)
-            end
-        end
-        teamListeners = {}
-
-        table.insert(teamListeners, setupTeamListener(setupAutoParry))
-        setupAutoParry()
-    end
-
-    local function Disable()
-        Liquidation.States.AutoParryEnabled = false
-        if spamActive then
-            spamActive = false
-            Liquidation.Services.VirtualInputManager:SendMouseButtonEvent(0, 0, 1, false, game, 0)
-        end
-        disconnectAll()
-
-        for _, listener in ipairs(teamListeners) do
-            if type(listener) == "table" then
-                for _, conn in ipairs(listener) do
-                    Liquidation.safeDisconnect(conn)
-                end
-            else
-                Liquidation.safeDisconnect(listener)
-            end
-        end
-        teamListeners = {}
-    end
-
-    return {
-        Enable = Enable,
-        Disable = Disable,
-        IsEnabled = function() return Liquidation.States.AutoParryEnabled end,
-        SetRange = function(value) 
-            RANGE = tonumber(value) or 10
-        end,
-        GetRange = function() return RANGE end
-    }
-end)()
-
--- AUTOPARRY V2 --
-
-local AutoParryV2 = (function()
-    local enabled = false
-local DETECT_RADIUS = 20      -- Радиус обнаружения игроков (studs)
-local SWING_THRESHOLD = 0.01  -- Минимальная скорость движения руки за тик для срабатывания (studs/tick)
-local ACCEL_THRESHOLD = 0.3   -- Минимальное ускорение (резкость замаха) для срабатывания
-local CLICK_HOLD = 0.1       -- Сколько секунд удерживать ПКМ
-local COOLDOWN = 0.5           -- Пауза между нажатиями (секунды)
-local CHECK_RATE = 0.05 
-local VIEW_ANGLE_THRESHOLD = 90 -- Максимальный угол (градусы) для проверки направления взгляда Killer'а
-    local teamListeners = {}
-    local connection = nil
-    local lastArmPos = nil
-    local lastDelta = 0
-    local lastCheckTime = 0
-    local onCooldown = false
-
-    local function isKillerTeam(player)
-        local team = player.Team
-        if not team then return false end
-        local name = team.Name:lower()
-        return name == "killer" or name == "killers" or name == "Killer Team" or name == "Killer"
-    end
-
-    local function getTarget()
-        local localChar = Liquidation.Player.Character
-        local localRoot = localChar and localChar:FindFirstChild("HumanoidRootPart")
-        if not localRoot then return nil end
-
-        local nearest, nearestDist = nil, math.huge
-        for _, player in ipairs(Liquidation.Services.Players:GetPlayers()) do
-            if player ~= Liquidation.Player and player.Character and isKillerTeam(player) then
-                local root = player.Character:FindFirstChild("HumanoidRootPart")
-                if root then
-                    local dist = (root.Position - localRoot.Position).Magnitude
-                    if dist < nearestDist then
-                        nearestDist = dist
-                        nearest = player
+                if type(animations)=='table'and type(attack)=='table'then
+                    for name,id in pairs(animations)do if attackName(name)then addId(id)end end
+                    for _,key in ipairs({'track','holdTrack','carriedTrack'})do
+                        local value=rawget(attack,key)
+                        if type(value)=='string'then addId(rawget(animations,value)or value:match('rbxassetid://%d+'))end
                     end
                 end
             end
+            if i%250==0 then task.wait()end
         end
-        return nearest
+        if enabled and token==generation then contexts=found end
     end
-
-    local function getRightArm(character)
-        if not character then return nil end
-        return character:FindFirstChild("RightUpperArm") or character:FindFirstChild("Right Arm")
+    local function release()
+        local f=releaseInput;releaseInput=nil;pressed=false
+        if f then pcall(f)end
     end
-
-    local function clickRMB()
-        local x = workspace.CurrentCamera.ViewportSize.X / 2
-        local y = workspace.CurrentCamera.ViewportSize.Y / 2
-        Liquidation.Services.VirtualInputManager:SendMouseButtonEvent(x, y, 1, true, game, 1)
-        task.delay(CLICK_HOLD, function()
-            Liquidation.Services.VirtualInputManager:SendMouseButtonEvent(x, y, 1, false, game, 1)
-        end)
-    end
-
-    local function updateLoop()
-        if not enabled or not isSurvivorTeam() then return end
-
-        local now = tick()
-        if now - lastCheckTime < CHECK_RATE then return end
-        lastCheckTime = now
-
-        local target = getTarget()
-        if not target or not target.Character then
-            lastArmPos = nil
-            return
-        end
-
-        local localChar = Liquidation.Player.Character
-        local localRoot = localChar and localChar:FindFirstChild("HumanoidRootPart")
-        local targetRoot = target.Character:FindFirstChild("HumanoidRootPart")
-        if not localRoot or not targetRoot then
-            lastArmPos = nil
-            return
-        end
-        if (targetRoot.Position - localRoot.Position).Magnitude > DETECT_RADIUS then
-            lastArmPos = nil
-            return
-        end
-
-        -- Проверка направления взгляда Killer'а
-        local directionToSurvivor = (localRoot.Position - targetRoot.Position).Unit
-        local lookVector = targetRoot.CFrame.LookVector
-        local dotProduct = lookVector:Dot(directionToSurvivor)
-        local angle = math.acos(math.clamp(dotProduct, -1, 1)) * 180 / math.pi
-        if angle > VIEW_ANGLE_THRESHOLD then
-            lastArmPos = nil
-            return
-        end
-
-        local arm = getRightArm(target.Character)
-        if not arm then
-            lastArmPos = nil
-            return
-        end
-
-        local currentPos = arm.Position
-
-        if lastArmPos then
-            local delta = (currentPos - lastArmPos).Magnitude
-            local accel = delta - lastDelta
-            if delta > SWING_THRESHOLD and accel > ACCEL_THRESHOLD and not onCooldown then
-                onCooldown = true
-                clickRMB()
-                task.delay(COOLDOWN, function()
-                    onCooldown = false
-                end)
+    local function invoke()
+        if pressed or os.clock()<nextInput then return false end
+        local character=localPlayer.Character
+        local hum=character and character:FindFirstChildOfClass('Humanoid')
+        if not hum or hum.Health<=0 then return false end
+        for _,context in ipairs(contexts)do
+            if context.character==character and context.tool and context.tool:IsDescendantOf(character)then
+                local ok,can=pcall(function()return context:CanUse()end)
+                if not ok or not can then return false end
+                nextInput=os.clock()+.12
+                task.spawn(function()if enabled and context.character==localPlayer.Character then pcall(function()context:Parry()end)end end)
+                return true
             end
-            lastDelta = delta
+        end
+        local tool=character:FindFirstChildOfClass('Tool')
+        if not tool or not(tool.Name:lower():find('parry',1,true)or tool.Name:lower():find('dagger',1,true))then return false end
+        if hum.Health<hum.MaxHealth*.5 then return false end
+        local input=Liquidation.Services.VirtualInputManager
+        if not input then return false end
+        local camera=workspace.CurrentCamera
+        local center=camera and camera.ViewportSize*.5 or Vector2.new(1,1)
+        local key='MouseButton2'
+        if keybinds and type(keybinds.getRaw)=='function'then local ok,value=pcall(keybinds.getRaw,'item');if ok and type(value)=='string'then key=value end end
+        local mouse=key:match('^MouseButton([123])$')
+        local ok
+        if mouse then
+            local button=tonumber(mouse)-1
+            releaseInput=function()input:SendMouseButtonEvent(center.X,center.Y,button,false,game,0)end
+            ok=pcall(input.SendMouseButtonEvent,input,center.X,center.Y,button,true,game,0)
         else
-            lastDelta = 0
+            local success,code=pcall(function()return Enum.KeyCode[key]end)
+            if not success or not code then return false end
+            releaseInput=function()input:SendKeyEvent(false,code,false,game)end
+            ok=pcall(input.SendKeyEvent,input,true,code,false,game)
         end
-
-        lastArmPos = currentPos
+        if not ok then release();return false end
+        pressed=true;nextInput=os.clock()+.12
+        local token=generation
+        task.delay(.04,function()if token==generation then release()end end)
+        return true
     end
-
-    local function Enable()
-        if enabled then return end
-        enabled = true
-        Liquidation.States.AutoParryV2Enabled = true
-
-        for _, listener in ipairs(teamListeners) do
-            Liquidation.safeDisconnect(listener)
+    local function tryAttack(record,track,entry)
+        if not enabled or entry.Fired or not isSurvivorTeam()or not killer(record.Player,record.Character)then return end
+        local a,b=root(localPlayer.Character),root(record.Character)
+        if not a or not b then return end
+        local offset=a.Position-b.Position
+        if offset.Magnitude>range then return end
+        if offset.Magnitude>.01 and b.CFrame.LookVector:Dot(offset.Unit)<-.15 then return end
+        if invoke()then entry.Fired=true end
+    end
+    local function played(record,track)
+        if not enabled or not track or not killer(record.Player,record.Character)then return end
+        local animation=track.Animation
+        local id=animation and tostring(animation.AnimationId):match('%d+')
+        if not(id and ids[id])and not attackName(animation and animation.Name or track.Name)then return end
+        local existing=pending[track]
+        if existing and existing.Started==track.TimePosition then return end
+        local entry={Record=record,At=os.clock(),Started=track.TimePosition,Fired=false}
+        pending[track]=entry
+        tryAttack(record,track,entry)
+    end
+    local function bindCharacter(record,character)
+        disconnect(record.CharacterConnections)
+        record.Character=character;record.Animators={}
+        local function attach(object)
+            if not object:IsA('Animator')or record.Animators[object]then return end
+            record.Animators[object]=true
+            table.insert(record.CharacterConnections,object.AnimationPlayed:Connect(function(track)played(record,track)end))
+            for _,track in ipairs(object:GetPlayingAnimationTracks())do if track.TimePosition<=.18 then played(record,track)end end
         end
-        teamListeners = {}
-
-        table.insert(teamListeners, setupTeamListener(function()
-            if enabled and isSurvivorTeam() then
-                connection = Liquidation.Services.RunService.Heartbeat:Connect(updateLoop)
-            else
-                if connection then
-                    connection:Disconnect()
-                    connection = nil
-                end
+        table.insert(record.CharacterConnections,character.DescendantAdded:Connect(attach))
+        for _,object in ipairs(character:GetDescendants())do attach(object)end
+    end
+    local function remove(player)
+        local record=records[player];if not record then return end
+        disconnect(record.Connections);disconnect(record.CharacterConnections);records[player]=nil
+        for track,entry in pairs(pending)do if entry.Record==record then pending[track]=nil end end
+    end
+    local function add(player)
+        if player==localPlayer or records[player]then return end
+        local record={Player=player,Connections={},CharacterConnections={},Animators={}}
+        records[player]=record
+        table.insert(record.Connections,player.CharacterAdded:Connect(function(character)bindCharacter(record,character)end))
+        table.insert(record.Connections,player.CharacterRemoving:Connect(function()disconnect(record.CharacterConnections);record.Character=nil end))
+        if player.Character then bindCharacter(record,player.Character)end
+    end
+    local function Disable()
+        enabled=false;generation+=1;Liquidation.States.AutoParryEnabled=false
+        release();disconnect(connections)
+        for player in pairs(records)do remove(player)end
+        table.clear(pending);table.clear(contexts)
+    end
+    local function Enable()
+        if enabled then return true end
+        local expansion=Liquidation.Modules and Liquidation.Modules.Expansion
+        if expansion and expansion.Flags and expansion.Flags.NativeAutoParry then
+            expansion.Set('NativeAutoParry',false)
+            for _,option in pairs(Liquidation.Library and Liquidation.Library.Options or {})do
+                if option.Title=='Animation Auto Parry'and option.Value then option:SetValue(false)end
+            end
+        end
+        enabled=true;generation+=1;nextInput=0;Liquidation.States.AutoParryEnabled=true
+        table.insert(connections,players.PlayerAdded:Connect(add));table.insert(connections,players.PlayerRemoving:Connect(remove))
+        table.insert(connections,localPlayer.CharacterRemoving:Connect(function()release();table.clear(pending);table.clear(contexts)end))
+        for _,player in ipairs(players:GetPlayers())do add(player)end
+        table.insert(connections,run.Heartbeat:Connect(function()
+            local now=os.clock()
+            for track,entry in pairs(pending)do
+                if entry.Fired or not track.IsPlaying or now-entry.At>.9 or entry.Record.Character~=entry.Record.Player.Character then pending[track]=nil
+                else tryAttack(entry.Record,track,entry)end
             end
         end))
-
-        if isSurvivorTeam() then
-            connection = Liquidation.Services.RunService.Heartbeat:Connect(updateLoop)
-        end
+        local token=generation
+        task.spawn(function()
+            local folder=rs:FindFirstChild('Modules');folder=folder and folder:FindFirstChild('Survivors')
+            local module=folder and folder:FindFirstChild('KeybindsConfig')
+            if module then local ok,value=pcall(require,module);if ok and type(value)=='table'then keybinds=value end end
+            while enabled and token==generation do pcall(discover);task.wait(1)end
+        end)
+        return true
     end
-
-    local function Disable()
-        enabled = false
-        Liquidation.States.AutoParryV2Enabled = false
-        if connection then
-            connection:Disconnect()
-            connection = nil
-        end
-        for _, listener in ipairs(teamListeners) do
-            Liquidation.safeDisconnect(listener)
-        end
-        teamListeners = {}
-        lastArmPos = nil
-    end
-
-    local function SetRadius(value)
-        DETECT_RADIUS = tonumber(value) or 20
-    end
-
-    return {
-        Enable = Enable,
-        Disable = Disable,
-        SetRadius = SetRadius
-    }
+    return {Enable=Enable,Disable=Disable,IsEnabled=function()return enabled end,SetRange=function(value)local n=tonumber(value);if n and n==n then range=math.clamp(n,0,20)end end,GetRange=function()return range end}
 end)()
+
 
 --  FAKE PARRY --
 
@@ -2953,7 +2749,7 @@ function Survivor.Init(nxs)
 
     local AutoParryToggle = Tabs.Main:AddToggle("AutoParry", {
         Title = "AutoParry", 
-        Description = "automatic parry of attacks", 
+        Description = "Parries nearby killer attacks as their swing animation starts.", 
         Default = false
     })
 
@@ -2977,36 +2773,6 @@ function Survivor.Init(nxs)
         Callback = function(value)
             Liquidation.SafeCallback(function()
                 AutoParry.SetRange(value)
-            end)
-        end
-    })
-
-    local AutoParryV2Toggle = Tabs.Main:AddToggle("AutoParryV2", {
-        Title = "AutoParry V2", 
-        Description = "Arm detection based parry", 
-        Default = false
-    })
-
-    AutoParryV2Toggle:OnChanged(function(v) 
-        Liquidation.SafeCallback(function()
-            if v then 
-                AutoParryV2.Enable() 
-            else 
-                AutoParryV2.Disable() 
-            end 
-        end)
-    end)
-
-    local AutoParryV2RangeSlider = Tabs.Main:AddSlider("AutoParryV2Range", {
-        Title = "AutoParry V2 Distance",
-        Description = "",
-        Default = 20,
-        Min = 0,
-        Max = 30,
-        Rounding = 1,
-        Callback = function(value)
-            Liquidation.SafeCallback(function()
-                AutoParryV2.SetRadius(value)
             end)
         end
     })
@@ -3330,7 +3096,6 @@ function Survivor.Cleanup()
     AutoVictoryV2.Disable()
     NoSlowdown.Disable()
     AutoParry.Disable()
-    AutoParryV2.Disable()
     FakeParry.Disable()
     NoFall.Disable()  
     Gamemode.Disable()
@@ -3361,7 +3126,6 @@ Survivor.AutoVictory = AutoVictory;
 Survivor.AutoVictoryV2 = AutoVictoryV2;
 Survivor.NoSlowdown = NoSlowdown;
 Survivor.AutoParry = AutoParry;
-Survivor.AutoParryV2 = AutoParryV2;
 Survivor.FakeParry = FakeParry;
 Survivor.NoFall = NoFall;
 Survivor.Gamemode = Gamemode;
