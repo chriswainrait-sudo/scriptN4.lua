@@ -879,7 +879,7 @@ KillerVeilGroup:CreateToggle({
 
 KillerVeilGroup:CreateToggle({
     Name = `Spear Silent Aim`,
-    Description = "Aims throws at the nearest reachable survivor and selects a clear arc over obstacles.",
+    Description = "Guides thrown spears toward nearby survivors without moving your camera.",
     Default = false,
     Callback = function(Value)
         if Value then assert(KillerModule.SpearAimBot.Enable(), "Spear Silent Aim is unavailable in this executor") else KillerModule.SpearAimBot.Disable() end;
