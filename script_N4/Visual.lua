@@ -1181,7 +1181,109 @@ function Visual.SetTime(TimeVal)
     end;
 end;
 
+Visual.KillerAttackRadius = (function()
+    local enabled, folder, radius = false, nil, 4
+    local connections, records = {}, {}
+    local players, run = Liquidation.Services.Players, Liquidation.Services.RunService
+    local nextRoster = 0
+    local color = Color3.fromRGB(255,55,55)
+    local function clear(character)
+        local record=records[character]
+        if record then record.Model:Destroy();records[character]=nil end
+    end
+    local function line(parent)
+        local part=Instance.new('Part')
+        part.Name='Dash';part.Anchored=true;part.CanCollide=false;part.CanTouch=false;part.CanQuery=false;part.CastShadow=false
+        part.Material=Enum.Material.Neon;part.Color=color;part.Transparency=.18;part.Size=Vector3.new(.055,.055,.1);part.Parent=parent
+        return part
+    end
+    local function segments()
+        local result={}
+        local count,half=14,math.rad(65)
+        for i=0,count-1 do
+            local a=-half+2*half*i/count
+            local b=a+2*half/count*.66
+            result[#result+1]={Vector3.new(math.sin(a),0,math.cos(a)),Vector3.new(math.sin(b),0,math.cos(b))}
+        end
+        for _,sign in ipairs({-1,1})do
+            local edge=Vector3.new(math.sin(half)*sign,0,math.cos(half))
+            for i=0,3 do result[#result+1]={edge*(i/4),edge*((i+.62)/4)}end
+        end
+        return result
+    end
+    local shape=segments()
+    local function add(character)
+        if records[character]or not character or character==players.LocalPlayer.Character or not character:IsDescendantOf(workspace)then return end
+        local root=character:FindFirstChild('HumanoidRootPart')
+        local hum=character:FindFirstChildOfClass('Humanoid')
+        if not root or not hum or hum.Health<=0 then return end
+        local model=Instance.new('Folder');model.Name='KillerRadius';model.Parent=folder
+        local parts={};for i=1,#shape do parts[i]=line(model)end
+        records[character]={Model=model,Root=root,Humanoid=hum,Parts=parts,GroundAt=0}
+    end
+    local function roster()
+        local current={}
+        for _,p in ipairs(players:GetPlayers())do
+            local c=p.Character
+            if c and(c:HasTag('Killer')or p.Team and p.Team.Name:lower():find('killer',1,true))then current[c]=true;add(c)end
+        end
+        for c in pairs(records)do if not current[c]then clear(c)end end
+    end
+    local function update()
+        if not enabled then return end
+        local now=os.clock()
+        if now>=nextRoster then nextRoster=now+.2;roster()end
+        for character,record in pairs(records)do
+            local root,hum=record.Root,record.Humanoid
+            if not root.Parent or not character.Parent or hum.Health<=0 then clear(character)
+            else
+                local position=root.Position
+                if now>=record.GroundAt then
+                    record.GroundAt=now+.08
+                    local params=RaycastParams.new();params.FilterType=Enum.RaycastFilterType.Exclude;params.RespectCanCollide=true
+                    local excluded={folder};for _,p in ipairs(players:GetPlayers())do if p.Character then excluded[#excluded+1]=p.Character end end
+                    params.FilterDescendantsInstances=excluded
+                    local hit=workspace:Raycast(position+Vector3.new(0,1,0),Vector3.new(0,-16,0),params)
+                    record.GroundY=hit and hit.Position.Y+.075 or position.Y-hum.HipHeight-root.Size.Y*.5+.075
+                end
+                local look=root.CFrame.LookVector;local forward=Vector3.new(look.X,0,look.Z)
+                forward=forward.Magnitude>.001 and forward.Unit or Vector3.new(0,0,-1)
+                local right=Vector3.new(-forward.Z,0,forward.X)
+                local center=Vector3.new(position.X,record.GroundY,position.Z)
+                for i,pair in ipairs(shape)do
+                    local a=center+(right*pair[1].X+forward*pair[1].Z)*radius
+                    local b=center+(right*pair[2].X+forward*pair[2].Z)*radius
+                    local part=record.Parts[i]
+                    part.Size=Vector3.new(.055,.055,(b-a).Magnitude)
+                    part.CFrame=CFrame.lookAt((a+b)*.5,b)
+                end
+            end
+        end
+    end
+    local function Disable()
+        enabled=false;Liquidation.States.KillerAttackRadiusEnabled=false
+        for _,connection in ipairs(connections)do connection:Disconnect()end;table.clear(connections)
+        for character in pairs(records)do clear(character)end
+        if folder then folder:Destroy();folder=nil end
+    end
+    local function Enable()
+        if enabled then return end
+        local modules=Liquidation.Services.ReplicatedStorage:FindFirstChild('Modules')
+        local config=modules and modules:FindFirstChild('NetConfig')
+        if config then
+            local ok,value=pcall(require,config);local n=ok and type(value)=='table'and tonumber(value.PLAYER_HIT_RADIUS)
+            if n and n==n and n>0 and n<=100 then radius=n end
+        end
+        folder=Instance.new('Folder');folder.Name='LiquidationKillerAttackRadius';folder.Parent=workspace
+        enabled=true;nextRoster=0;Liquidation.States.KillerAttackRadiusEnabled=true
+        connections[#connections+1]=run.RenderStepped:Connect(update)
+        update()
+    end
+    return {Enable=Enable,Disable=Disable,IsEnabled=function()return enabled end,GetRadius=function()return radius end}
+end)()
+
 function Visual.Cleanup()
+    Visual.KillerAttackRadius.Disable()
     Visual.ToggleNoFog(false)
     Visual.StopESP()
     Visual.StopAdvancedESP()
