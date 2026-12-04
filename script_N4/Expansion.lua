@@ -615,14 +615,14 @@ X.Flags[key] = enabled == true
 if key == "NativeAutoParry" and enabled then
 local survivor = Liquidation.Modules and Liquidation.Modules.Survivor
 if survivor then
-for _, name in ipairs({"AutoParry", "AutoParryV2"}) do
+for _, name in ipairs({"AutoParry"}) do
 local old = survivor[name]
 if old and type(old.Disable) == "function" then pcall(old.Disable) end
 end
 end
 local library = Liquidation.Library
 for _, option in pairs(library and library.Options or {}) do
-if (option.Title == "Auto Parry" or option.Title == "Auto Parry V2" or option.Title == "AutoParry" or option.Title == "AutoParry V2") and option.Value and type(option.SetValue) == "function" then option:SetValue(false) end
+if (option.Title == "Auto Parry" or option.Title == "AutoParry") and option.Value and type(option.SetValue) == "function" then option:SetValue(false) end
 end
 end
 if not enabled and (key == "AutoRepair" or key == "AutoHeal" or key == "AutoExit" or key == "AutoBandage") then stopOwned() end
