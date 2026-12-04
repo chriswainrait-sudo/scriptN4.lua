@@ -1754,7 +1754,7 @@ local hookKey='LiquidationVeilSpearHookV3'
 local H=env[hookKey];if type(H)~='table'then H={};env[hookKey]=H end
 local remote,stateRemote,listener,resetListener,predictor,oldPredict,predictWrapper,handler,stateHandler
 local charge,lastThrow
-local predictions={}
+local flights={}
 local status={State='disabled'}
 local speed,gravity,lifetime,spawnOffset=165,Vector3.new(0,-98.1,0),4,3
 local hitsNeeded=2
@@ -1867,25 +1867,45 @@ local direction=choose(packet.Origin,power,duration>=2 and charging.Piercing)
 charge=nil
 if not vector(direction)or math.abs(direction.Magnitude-1)>.001 then return end
 local copy=table.clone(packet);copy.Direction=direction;args[1]=copy
-predictions[packet.Sequence]={Character=character,Time=packet.Time,At=os.clock(),Origin=packet.Origin,Original=packet.Direction,Direction=direction}
 lastThrow={At=os.clock(),Sequence=packet.Sequence,Character=character}
-status={State='modified throw sent',Sequence=packet.Sequence,Power=power,DirectionPath='1.Direction'}
-env.LiquidationVeilSpearStatus=status
+flights[packet.Sequence]={At=os.clock(),Character=character,Sequence=packet.Sequence,Origin=packet.Origin,Direction=direction,Power=power,RequestedTime=packet.Time}
+status={State='modified throw sent',Sequence=packet.Sequence,Power=power,DirectionPath='1.Direction',Prediction='original game module'}
+saveStatus()
 return true
 end
-local function attachPredictor()
-predictor=requireTable('Modules.World.ProjectileVisualsClient')
-if not predictor or type(predictor.predict)~='function'then predictor=nil;return end
-oldPredict=predictor.predict
-predictWrapper=function(...)
-local args=table.pack(...)
-local shot=predictions[args[2]]
-if enabled and active and shot and args[1]==shot.Character and args[1]==player.Character and os.clock()-shot.At<.75 and sameDirection(args[3],shot.Origin)and sameDirection(args[4],shot.Original)and finite(args[7])and math.abs(args[7]-shot.Time)<.001 then
-args[4]=shot.Direction;predictions[args[2]]=nil
+local function vectorData(value)
+if vector(value)then return {X=value.X,Y=value.Y,Z=value.Z}end
 end
-return oldPredict(table.unpack(args,1,args.n))
+local function inspectFlight(shot)
+if not enabled or flights[shot.Sequence]~=shot then return end
+local module=requireTable('Modules.World.ProjectileVisualsClient')
+local getValues=getupvalues or debug and debug.getupvalues
+if not module or type(module.predict)~='function'or type(getValues)~='function'then return end
+local visited={}
+local function visit(value,depth)
+if depth>3 or visited[value]then return end
+if type(value)=='table'then
+visited[value]=true
+if rawget(value,'Source')==shot.Character and rawget(value,'Sequence')==shot.Sequence and rawget(value,'Model')then
+local contact=rawget(value,'Contact')
+local sample={Age=os.clock()-shot.At,Pending=rawget(value,'Pending'),LastPosition=vectorData(rawget(value,'LastPosition')),Velocity=vectorData(rawget(value,'Velocity')),RenderedFrames=rawget(value,'RenderedFrames')}
+if type(contact)=='table'then
+local part=rawget(contact,'Part');local c=rawget(contact,'Character')
+sample.Contact={Position=vectorData(rawget(contact,'Position')),Part=part and part:GetFullName()or nil,Character=c and c.Name or nil}
 end
-predictor.predict=predictWrapper
+shot.Visual=sample
+return true
+end
+-- The projectile map is a direct upvalue of the game's spawn function.
+for _,item in pairs(value)do if type(item)=='table'and rawget(item,'Sequence')==shot.Sequence and rawget(item,'Source')==shot.Character then if visit(item,depth+1)then return true end end end
+elseif type(value)=='function'then
+visited[value]=true
+local ok,upvalues=pcall(getValues,value)
+if ok and type(upvalues)=='table'then for _,item in pairs(upvalues)do if type(item)=='table'or type(item)=='function'then if visit(item,depth+1)then return true end end end end
+end
+end
+pcall(visit,module.predict,0)
+if shot.Visual and status.Sequence==shot.Sequence then status.LocalFlight=shot.Visual;saveStatus()end
 end
 local function installHook()
 if H.Installed then return true end
@@ -1920,7 +1940,7 @@ if H.Handler==handler then H.Handler,H.Remote,H.StateHandler,H.StateRemote=nil,n
 if listener then listener:Disconnect();listener=nil end
 if resetListener then resetListener:Disconnect();resetListener=nil end
 if predictor and predictor.predict==predictWrapper then predictor.predict=oldPredict end
-predictor,oldPredict,predictWrapper,charge,lastThrow=nil,nil,nil,nil,nil;table.clear(predictions)
+predictor,oldPredict,predictWrapper,charge,lastThrow=nil,nil,nil,nil,nil;table.clear(flights)
 status.State='disabled';env.LiquidationVeilSpearStatus=status
 end
 local function Enable()
@@ -1941,17 +1961,24 @@ world=requireTable('Modules.Killers.Veil.SpearWorld')
 enabled,active=true,true;handler,stateHandler=rewrite,observeState
 H.Handler,H.Remote,H.StateHandler,H.StateRemote=handler,remote,stateHandler,stateRemote
 status={State='ready'};env.LiquidationVeilSpearStatus=status
-attachPredictor()
-resetListener=player.CharacterRemoving:Connect(function()charge,lastThrow=nil,nil;table.clear(predictions)end)
+resetListener=player.CharacterRemoving:Connect(function()charge,lastThrow=nil,nil;table.clear(flights)end)
 listener=stateRemote.OnClientEvent:Connect(function(action,packet)
 if type(packet)~='table'then return end
-if action=='launch'and packet.Source==player.Character then
-if lastThrow and packet.Sequence==lastThrow.Sequence then status.State='server launch confirmed';saveStatus();lastThrow=nil end
-elseif action=='reject'and lastThrow and packet.Sequence==lastThrow.Sequence and os.clock()-lastThrow.At<2 then
-status.State='server rejected modified throw';status.Reason=tostring(packet.Reason or packet.Message or packet.Code or 'not supplied');saveStatus();lastThrow=nil
+local shot=flights[packet.Sequence]
+if not shot and packet.Id then for _,candidate in pairs(flights)do if candidate.Id==packet.Id then shot=candidate;break end end end
+if action=='launch'and packet.Source==player.Character and shot then
+shot.Id=packet.Id
+status={State='server launch confirmed',Sequence=shot.Sequence,RequestedSpeed=shot.Power,ServerSpeed=packet.Speed,RequestedDirection=vectorData(shot.Direction),ServerDirection=vectorData(packet.Direction),ServerOrigin=vectorData(packet.Origin),Prediction='original game module'}
+saveStatus()
+for _,delay in ipairs({.2,.65,1.2})do task.delay(delay,function()inspectFlight(shot)end)end
+elseif action=='stop'and shot then
+status.State='server stopped projectile';status.Sequence=shot.Sequence;status.Reason=tostring(packet.Reason or 'not supplied');status.ImpactType=typeof(packet.Impact);status.Position=vectorData(packet.Position);status.Age=os.clock()-shot.At
+saveStatus();flights[shot.Sequence]=nil
+elseif action=='reject'and shot then
+status.State='server rejected modified throw';status.Sequence=shot.Sequence;status.Reason=tostring(packet.Reason or packet.Message or packet.Code or 'not supplied');saveStatus();flights[shot.Sequence]=nil
 warn('[Liquidation] Spear Silent Aim: server rejected throw ('..status.Reason..'); see Liquidation/N4/spear-status.json')
 end
-for seq,shot in pairs(predictions)do if os.clock()-shot.At>.75 then predictions[seq]=nil end end
+for seq,item in pairs(flights)do if os.clock()-item.At>lifetime+1 then flights[seq]=nil end end
 end)
 return true
 end
