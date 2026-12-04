@@ -1754,6 +1754,8 @@ local H = env[hookKey]
 if type(H) ~= "table" then H = {}; env[hookKey] = H end
 local remote, listener, resetListener, predictor, oldPredict, predictWrapper, handler
 local pending, lastSpeed, unsupported = nil, nil, false
+local lastThrow
+local status = {State="disabled"}
 local speed, gravity, lifetime, spawnOffset = 165, Vector3.new(0, -98.1, 0), 4, 3
 local world
 local function finite(n) return type(n) == "number" and n == n and math.abs(n) < 1e8 end
@@ -1826,36 +1828,61 @@ end
 end
 return best
 end
+local function shape(value, depth)
+local kind=typeof(value)
+if kind~='table'or depth>=2 then return kind end
+local fields={}
+for key,item in pairs(value)do
+if type(key)=='string'or type(key)=='number'then fields[#fields+1]=tostring(key)..':'..shape(item,depth+1)end
+if #fields>=16 then break end
+end
+table.sort(fields);return '{'..table.concat(fields,',')..'}'
+end
+local function saveStatus()
+env.LiquidationVeilSpearStatus=status
+if type(writefile)~='function'then return end
+pcall(function()
+if type(makefolder)=='function'then pcall(makefolder,'Liquidation');pcall(makefolder,'Liquidation/N4')end
+writefile('Liquidation/N4/spear-status.json',game:GetService('HttpService'):JSONEncode(status))
+end)
+end
 local function rewrite(args)
-if not enabled or not active or not isKillerTeam() then return end
-local character, camera = player.Character, workspace.CurrentCamera
-if not character or not camera then return end
-local capture = pending
-local index
-if capture and os.clock() - capture.At <= 0.25 and capture.Character == character then
-for i = 1, args.n do
-if sameDirection(args[i], capture.Direction) or sameDirection(args[i], capture.OriginalDirection) then
-if index then return end
-index = i
+if not enabled or not active or not isKillerTeam()then return end
+local character=player.Character
+local capture=pending
+if not character or not capture or capture.Character~=character or os.clock()-capture.At>.4 then return end
+local matches={}
+local function inspect(value,path,depth)
+if sameDirection(value,capture.Direction)then matches[#matches+1]=path;return end
+if type(value)=='table'and depth<2 then
+for key,item in pairs(value)do
+if type(key)=='string'or type(key)=='number'then
+local child=table.clone(path);child[#child+1]=key;inspect(item,child,depth+1)
 end
 end
 end
-if not index then
-capture = nil
-if vector(args[1]) and math.abs(args[1].Magnitude - 1) <= 0.02 then index = 1 end
 end
-if not index then
-if not unsupported then unsupported = true; warn("[Liquidation] Spear AimBot: unsupported throw arguments; original request preserved") end
-return
+for i=1,args.n do inspect(args[i],{i},0)end
+if #matches~=1 then
+status={State='original request preserved',Matches=#matches,Arguments={}}
+for i=1,args.n do status.Arguments[i]=shape(args[i],0)end
+if not unsupported then
+unsupported=true;saveStatus()
+warn('[Liquidation] Spear Silent Aim: throw direction was not uniquely identified; original throw preserved')
 end
-local origin = capture and capture.Origin or camera.CFrame.Position
-local power = capture and capture.Speed or lastSpeed or speed
-local piercing = character:GetAttribute("EmpoweredSpear") == true
-if capture then piercing = capture.Piercing end
-local direction = capture and capture.Chosen or choose(origin, power, piercing)
-if not direction then return end
-args[index] = direction
-pending = nil
+pending=nil;return
+end
+local direction=choose(capture.Origin,capture.Speed,capture.Piercing)
+if not vector(direction)or math.abs(direction.Magnitude-1)>.001 then pending=nil;return end
+local path=matches[1]
+local destination=args
+for i=1,#path-1 do
+local key=path[i];local clone=table.clone(destination[key]);destination[key]=clone;destination=clone
+end
+destination[path[#path]]=direction
+lastThrow={At=os.clock(),Sequence=capture.Sequence,Character=character}
+status={State='modified throw sent',Sequence=capture.Sequence,DirectionPath=table.concat(path,'.')}
+pending=nil
 return true
 end
 local function find(path)
@@ -1876,12 +1903,9 @@ oldPredict = predictor.predict
 predictWrapper = function(...)
 local args = table.pack(...)
 if enabled and active and isKillerTeam() and args[1] == player.Character and vector(args[3]) and vector(args[4]) and finite(args[5]) then
-local power = math.clamp(args[5] * speed, 1, speed)
-local chosen = choose(args[3], power, args[6] == true)
-pending = {At=os.clock(), Character=args[1], Origin=args[3], OriginalDirection=args[4], Direction=chosen or args[4], Chosen=chosen, Speed=power, Piercing=args[6]==true}
-if chosen then args[4]=chosen end
+pending={At=os.clock(),Character=args[1],Sequence=args[2],Origin=args[3],Direction=args[4],Speed=math.clamp(args[5]*speed,1,speed),Piercing=args[6]==true}
 end
-return oldPredict(table.unpack(args,1,args.n))
+return oldPredict(...)
 end
 predictor.predict = predictWrapper
 end
@@ -1917,7 +1941,8 @@ if H.Handler == handler then H.Handler, H.Remote = nil, nil end
 if listener then listener:Disconnect(); listener = nil end
 if resetListener then resetListener:Disconnect(); resetListener = nil end
 if predictor and predictor.predict == predictWrapper then predictor.predict = oldPredict end
-predictor, oldPredict, predictWrapper, pending, lastSpeed = nil, nil, nil, nil, nil
+predictor, oldPredict, predictWrapper, pending, lastSpeed, lastThrow = nil, nil, nil, nil, nil, nil
+status.State="disabled";env.LiquidationVeilSpearStatus=status
 end
 local function Enable()
 if enabled then return true end
@@ -1933,15 +1958,23 @@ if finite(mathModule.SpawnOffset) and mathModule.SpawnOffset >= 0 then spawnOffs
 end
 world = requireTable("Modules.Killers.Veil.SpearWorld")
 enabled, active, unsupported = true, true, false
+status={State="ready"};env.LiquidationVeilSpearStatus=status
 Liquidation.States.SpearAimbotEnabled = true
 handler, H.Remote = rewrite, remote
 H.Handler = handler
 attachPredictor()
-resetListener = player.CharacterRemoving:Connect(function() pending, lastSpeed = nil, nil end)
+resetListener = player.CharacterRemoving:Connect(function() pending, lastSpeed, lastThrow = nil, nil, nil end)
 local state = find("Remotes.Killers.Veil.SpearState")
 if state and state:IsA("RemoteEvent") then
 listener = state.OnClientEvent:Connect(function(action, packet)
-if action == "launch" and type(packet) == "table" and packet.Source == player.Character and finite(packet.Speed) and packet.Speed >= 1 and packet.Speed <= speed then lastSpeed = packet.Speed end
+if type(packet)~='table'then return end
+if action=='launch'and packet.Source==player.Character then
+if finite(packet.Speed)and packet.Speed>=1 and packet.Speed<=speed then lastSpeed=packet.Speed end
+if lastThrow and(packet.Sequence==lastThrow.Sequence or packet.Source==lastThrow.Character)then status.State='server launch confirmed';saveStatus();lastThrow=nil end
+elseif action=='reject'and lastThrow and os.clock()-lastThrow.At<2 and(packet.Sequence==lastThrow.Sequence or packet.Sequence==nil)then
+status.State='server rejected modified throw';status.Reason=tostring(packet.Reason or packet.Message or packet.Code or 'not supplied');saveStatus();lastThrow=nil
+warn('[Liquidation] Spear Silent Aim: server rejected throw ('..status.Reason..'); see Liquidation/N4/spear-status.json')
+end
 end)
 end
 return true
