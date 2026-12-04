@@ -220,14 +220,35 @@ for index,degrees in ipairs({-90,40,140})do
     cursorLine(arrow,tip,outer-tangent*2.5)
 end
 local cursorOwned,cursorPrevious,cursorFocused=false,true,true
+local mouseOwned,savedMouseBehavior,savedMouseIcon=false,nil,nil
+local mouseModal=make('TextButton',window,{Name='MouseUnlock',Size=UDim2.fromOffset(1,1),BackgroundTransparency=1,Text='',Modal=true,Active=false,Selectable=false,Visible=false})
 local cursorPoint
 local cursorAngle=0
 local cursorRegions={window}
 local function releaseCursor()
     cursorPoint=nil
     if cursor.Parent then cursor.Visible=false end
-    if cursorOwned then UIS.MouseIconEnabled=cursorPrevious;cursorOwned=false end
+    if cursorOwned then UIS.MouseIconEnabled=mouseOwned and true or cursorPrevious;cursorOwned=false end
 end
+local function releaseMouse()
+    if not mouseOwned then return end
+    mouseOwned=false;mouseModal.Visible=false;releaseCursor()
+    UIS.MouseBehavior=savedMouseBehavior;UIS.MouseIconEnabled=savedMouseIcon
+end
+local function syncMouse()
+    local wanted=desktop and alive and not ScriptUnloaded and gui.Enabled and window.Visible and cursorFocused
+    if not wanted then releaseMouse();return end
+    if not mouseOwned then
+        savedMouseBehavior=UIS.MouseBehavior;savedMouseIcon=cursorOwned and cursorPrevious or UIS.MouseIconEnabled;mouseOwned=true
+    end
+    mouseModal.Visible=true
+    if UIS.MouseBehavior~=Enum.MouseBehavior.Default then UIS.MouseBehavior=Enum.MouseBehavior.Default end
+    if not cursorOwned then UIS.MouseIconEnabled=true end
+end
+connect(window:GetPropertyChangedSignal('Visible'),syncMouse)
+connect(gui:GetPropertyChangedSignal('Enabled'),syncMouse)
+connect(UIS:GetPropertyChangedSignal('MouseBehavior'),function()if mouseOwned and UIS.MouseBehavior~=Enum.MouseBehavior.Default then UIS.MouseBehavior=Enum.MouseBehavior.Default end end)
+RegisterUnloadCallback(releaseMouse)
 local function visibleRegion(object)
     local node=object
     while node and node~=gui do
@@ -258,6 +279,7 @@ local function cursorInside(mouse)
     return false
 end
 local function updateCursor(dt)
+    syncMouse()
     if not alive or ScriptUnloaded or not gui.Enabled or not UIS.MouseEnabled or not cursorFocused then releaseCursor();return end
     local mouse=UIS:GetMouseLocation()
     local inset=Vector2.new()
@@ -277,13 +299,14 @@ local function updateCursor(dt)
     local localPoint=cursorPoint-inset-cursorOrigin.AbsolutePosition
     cursor.Position=UDim2.fromOffset(localPoint.X-22,localPoint.Y-22);cursor.Visible=true
 end
-connect(UIS.WindowFocusReleased,function()cursorFocused=false;releaseCursor()end)
+connect(UIS.WindowFocusReleased,function()cursorFocused=false;releaseMouse();releaseCursor()end)
 connect(UIS.WindowFocused,function()cursorFocused=true;updateCursor(0)end)
 connect(UIS.InputChanged,function(input)
     if input.UserInputType==Enum.UserInputType.MouseMovement then updateCursor(0)end
 end)
 connect(window.MouseEnter,function()updateCursor(0)end)
 connect(window.MouseLeave,function()updateCursor(0)end)
+syncMouse()
 local cursorRenderName='LiquidationN4Cursor'
 local cursorBound=pcall(function()RunService:BindToRenderStep(cursorRenderName,Enum.RenderPriority.Last.Value+20,updateCursor)end)
 if not cursorBound then connect(RunService.RenderStepped,updateCursor)end
@@ -692,10 +715,17 @@ end
 local function findTitle(row,title)
     for _,object in ipairs(row:GetDescendants())do if object:IsA('TextLabel')and (object.Text==title or object.Text==title..'...'or object.Text:sub(1,#title+1)==title..':')then return object end end
 end
+ExternalRegistry={}
+local externalSerial=0
+local function externalControl(id,data)
+    externalSerial+=1;data.Id=id;data.Order=externalSerial;ExternalRegistry[id]=data
+    return data
+end
 local function adapt(id,row,data,kind,values)
     local option=options[id]
     option._RawSet=option.SetValue;option.Value=state[id];option._Ready=true
     option.Title=data.Title or id;option.Frame=row;option.Callback=data.Callback;option._Listeners={}
+    externalControl(id,{Kind=kind,Tab=data.ExternalTab,Group=data.ExternalGroup,Option=option,Description=data.Description})
     option.IsToggle=kind=='Toggle';option.IsSlider=kind=='Slider';option.IsDropdown=kind=='Dropdown'
     option.Min=data.Min;option.Max=data.Max;option.Step=data.Step
     option.Values=values
@@ -759,7 +789,7 @@ function Window:AddTab(data)
         local content=frame(panel,0,8,276,0);content.Size=UDim2.new(1,0,0,0);content.AutomaticSize=Enum.AutomaticSize.Y;content.BackgroundTransparency=1
         make('UIListLayout',content,{SortOrder=Enum.SortOrder.LayoutOrder})
         make('UIPadding',content,{PaddingBottom=UDim.new(0,8)})
-        local section={Frame=panel,Content=content}
+        local section={Frame=panel,Content=content,Title=title}
         self.ActiveSection=section;return section
     end
     function object:SetActiveSection(section)if section and section.Content then self.ActiveSection=section;return true end;return false end
@@ -767,7 +797,7 @@ function Window:AddTab(data)
     function object:AddToggle(id,data)
         data=data or {};local row=controlRow(self:Parent(),48);options[id]=nil
         toggle(row,id,data.Title or id,0,data.Default)
-        adapt(id,row,data,'Toggle');return row
+        data.ExternalTab=self.Title;data.ExternalGroup=self.ActiveSection.Title;adapt(id,row,data,'Toggle');return row
     end
     function object:AddSlider(id,data)
         data=data or {};local row=controlRow(self:Parent(),48);options[id]=nil
@@ -775,6 +805,7 @@ function Window:AddTab(data)
         if maximum<=minimum then maximum=minimum+.001 end
         local rounding=data.Rounding or 0
         slider(row,id,data.Title or id,0,minimum,maximum,data.Default or minimum,rounding,data.Suffix)
+        data.ExternalTab=self.Title;data.ExternalGroup=self.ActiveSection.Title
         local option=adapt(id,row,data,'Slider')
         options[id..'Value']=option.Value
         safeCallback(id,data.Callback,option.Value)
@@ -784,12 +815,13 @@ function Window:AddTab(data)
         data=data or {};local row=controlRow(self:Parent(),56);options[id]=nil
         local values=table.clone(data.Values or {})
         dropdown(row,id,data.Title or id,8,values,data.Default)
-        return adapt(id,row,data,'Dropdown',values)
+        data.ExternalTab=self.Title;data.ExternalGroup=self.ActiveSection.Title;return adapt(id,row,data,'Dropdown',values)
     end
     function object:AddButton(data)
         data=data or {};local row=controlRow(self:Parent(),48)
         local hit=button(row,tostring(data.Title or 'Button'),18,6,238,36);hit.Size=UDim2.new(1,-36,0,36)
         connect(hit.Activated,function()safeCallback(data.Title,data.Callback)end)
+        externalControl('ExternalAction'..tostring(externalSerial+1),{Kind='Button',Tab=self.Title,Group=self.ActiveSection.Title,Title=data.Title,Description=data.Description,Frame=row,Action=data.Callback})
         describe(row,data.Title or 'Button',data);return row
     end
     function object:AddParagraph(data,content)
@@ -798,6 +830,7 @@ function Window:AddTab(data)
         label(row,tostring(data.Title or ''),18,4,236,26,12,textColor)
         describe(row,'',{Description=data.Content or ''})
         local paragraph={Frame=row}
+        externalControl('ExternalLabel'..tostring(externalSerial+1),{Kind='Label',Tab=self.Title,Group=self.ActiveSection.Title,Title=data.Title,Frame=row,Read=function()for _,o in ipairs(row:GetChildren())do if o.Name=='Description'then return o.Text end end;return data.Content end})
         function paragraph:SetDesc(value)for _,o in ipairs(row:GetChildren())do if o.Name=='Description'then o.Text=tostring(value)end end end
         paragraph.SetDescription=paragraph.SetDesc
         return paragraph
@@ -1232,6 +1265,7 @@ do
         NexusUI:BindColor(nameRowStroke, "Color", function() return COLOR_BORDER end)
     end))
 
+    externalControl('ExternalConfigName',{Kind='Input',Tab='Configs',Group='Configs',Title='Config name',Frame=nameBox,Read=function()return nameBox.Text end,Write=function(value)nameBox.Text=tostring(value or ''):sub(1,80)end})
     local configDropdown = Tabs.Configs:AddDropdown(CONFIG_LIST_ID, {
         Title = "Config List",
         Values = listConfigs(),
@@ -1649,6 +1683,7 @@ function Library:CreateColorPicker(row, config, nativeTab, id)
             colorPopup.Drag = nil
         end
     end))
+    UIEnvironment.ExternalRegistry[id..'_Color']={Id=id..'_Color',Kind='Color',Tab=nativeTab.Title,Group='Colors',Title=config.Name..' color',Order=10000+serial,Read=function()return {picker.Value.R,picker.Value.G,picker.Value.B}end,Write=function(v)if type(v)=='table'and #v==3 then picker:Set(Color3.new(math.clamp(tonumber(v[1])or 0,0,1),math.clamp(tonumber(v[2])or 0,0,1),math.clamp(tonumber(v[3])or 0,0,1)))end end}
     return picker
 end
 
@@ -1736,6 +1771,14 @@ local function groupAdapter(native, tabName, data)
             local value = input.KeyCode
             update(value ~= Enum.KeyCode.Escape and value ~= Enum.KeyCode.Backspace and value ~= Enum.KeyCode.Delete and value or nil)
         end))
+        for _,entry in pairs(UIEnvironment.ExternalRegistry)do
+            if entry.Frame==button.Frame then
+                entry.Kind='Key';entry.Title=config.Name;entry.Action=nil
+                entry.Read=function()return key and key.Name or 'None'end
+                entry.Write=function(value)local k=value~='None'and Enum.KeyCode[tostring(value)]or nil;update(k)end
+                break
+            end
+        end
         result.Frame, result.Set = button.Frame, function(_, value) update(value) end
         return result
     end
@@ -1758,4 +1801,92 @@ function Library:CreateWindow(config)
 end
 function Library:Notify(config) return self.Native:Notify(config) end
 function Library:RegisterUnloadCallback(callback) UIEnvironment.RegisterUnloadCallback(callback) end
+local function startExternalBridge()
+    if UIEnvironment.IS_MOBILE or not UIEnvironment.userInputService.KeyboardEnabled then return end
+    local requestFn=request or http_request or syn and syn.request or http and http.request
+    if type(requestFn)~='function'then return end
+    local Http=game:GetService('HttpService')
+    local player=UIEnvironment.LocalPlayer
+    local session=Http:GenerateGUID(false)
+    local endpoint='http://127.0.0.1:28473'
+    local token,ack,connected,stopped=nil,0,false,false
+    local serverToken
+    local lastError=''
+    local function restore()
+        if connected then
+            connected=false
+            if not UIEnvironment.ScriptUnloaded then
+                UIEnvironment.Window.Gui.Enabled=true;UIEnvironment.Window:SetVisible(true)
+            end
+        end
+    end
+    local function send(path,body)
+        local headers={['Content-Type']='application/json',['X-Liquidation-Token']=token or ''}
+        local ok,response=pcall(requestFn,{Url=endpoint..path,Method=body and 'POST'or 'GET',Headers=headers,Body=body and Http:JSONEncode(body)or nil,Timeout=2})
+        if not ok or type(response)~='table'or tonumber(response.StatusCode)~=200 then return nil end
+        local parsed,value=pcall(Http.JSONDecode,Http,response.Body)
+        return parsed and type(value)=='table'and value or nil
+    end
+    local function snapshot()
+        local controls={}
+        for id,entry in pairs(UIEnvironment.ExternalRegistry)do
+            local o=entry.Option
+            local kind=entry.Kind
+            if id~='Snowfall'and entry.Tab then
+                local value=o and o.Value or nil
+                if entry.Read then local ok,result=pcall(entry.Read);if ok then value=result end end
+                controls[#controls+1]={id=id,kind=kind,tab=entry.Tab,group=entry.Group or '',title=o and o.Title or entry.Title or id,description=entry.Description or '',order=entry.Order or 0,value=value,min=o and o.Min,max=o and o.Max,step=o and o.Step,values=o and o.Values,disabled=o and o.Disabled==true}
+            end
+        end
+        table.sort(controls,function(a,b)return a.order<b.order end)
+        return controls
+    end
+    local function apply(command)
+        if stopped or UIEnvironment.ScriptUnloaded then return end
+        if command.action=='unload'then UIEnvironment.Window:Destroy();return end
+        local entry=UIEnvironment.ExternalRegistry[command.control]
+        if not entry then error('Unknown control')end
+        local option=entry.Option
+        if option and option.Disabled then return end
+        if entry.Kind=='Button'then if type(entry.Action)=='function'then entry.Action()end;return end
+        local value=command.value
+        if entry.Kind=='Toggle'then assert(type(value)=='boolean','Invalid toggle value')
+        elseif entry.Kind=='Slider'then assert(type(value)=='number'and value==value and math.abs(value)<1e8,'Invalid slider value')
+        elseif entry.Kind=='Dropdown'or entry.Kind=='Input'or entry.Kind=='Key'then assert(type(value)=='string'and #value<=512,'Invalid selection')
+        elseif entry.Kind=='Color'then assert(type(value)=='table'and #value==3,'Invalid color')
+        else return end
+        if entry.Write then entry.Write(value)elseif option and type(option.SetValue)=='function'then option:SetValue(value)end
+    end
+    UIEnvironment.RegisterUnloadCallback(function()stopped=true;restore()end)
+    task.spawn(function()
+        while not stopped and not UIEnvironment.ScriptUnloaded do
+            if not token then
+                local hello=send('/hello')
+                if hello and hello.protocol==1 and type(hello.token)=='string'then
+                    if hello.token~=serverToken then ack=0;serverToken=hello.token end
+                    token=hello.token
+                end
+            end
+            if token then
+                local response=send('/sync',{session=session,username=player.Name,displayName=player.DisplayName,tier=UIEnvironment.IS_PREMIUM_USER and 'VIP'or 'Freemium',ack=ack,error=lastError,controls=snapshot()})
+                if response and response.protocol==1 then
+                    if not connected then connected=true;UIEnvironment.Window.Gui.Enabled=false end
+                    for _,command in ipairs(response.commands or {})do
+                        if type(command.id)=='number'and command.id>ack then
+                            ack=command.id
+                            task.spawn(function()
+                                local ok,err=pcall(apply,command)
+                                if not ok then lastError=tostring(err):sub(1,240)end
+                            end)
+                        end
+                    end
+                else token=nil;restore()end
+            end
+            task.wait(token and .2 or 2)
+        end
+        if token then send('/sync',{session=session,username=player.Name,ack=ack,unloaded=true,controls={}})end
+    end)
+end
+startExternalBridge()
+
 return Library
