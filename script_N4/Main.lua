@@ -36,7 +36,6 @@ _G.Liquidation = {
     States = {
         NoSlowdownEnabled = false,
         AutoParryEnabled = false,
-        AutoParryV2Enabled = false,
         NoFallEnabled = false,
         NoHitboxEnabled = false,
         CrosshairEnabled = false,
@@ -442,6 +441,7 @@ CombatGroup:CreateSeparator({Text = `Auto Parry`});
 
 CombatGroup:CreateToggle({
     Name = `Auto Parry`,
+    Description = "Parries nearby killer attacks as their swing animation starts.",
     Default = false,
     Callback = function(Value)
         if Value then SurvivorModule.AutoParry.Enable() else SurvivorModule.AutoParry.Disable() end;
@@ -464,27 +464,6 @@ CombatGroup:CreateToggle({
     Default = false,
     Callback = function(Value)
         if Value then SurvivorModule.ParryCircleVisual.Enable() else SurvivorModule.ParryCircleVisual.Disable() end;
-    end,
-});
-
-CombatGroup:CreateSeparator({Text = `Auto Parry V2`});
-
-CombatGroup:CreateToggle({
-    Name = `Auto Parry V2`,
-    Default = false,
-    Callback = function(Value)
-        if Value then SurvivorModule.AutoParryV2.Enable() else SurvivorModule.AutoParryV2.Disable() end;
-    end,
-});
-
-CombatGroup:CreateSlider({
-    Name = `Parry V2 Range`,
-    Min = 0,
-    Max = 30,
-    Default = 20,
-    Suffix = ` st`,
-    Callback = function(Value)
-        SurvivorModule.AutoParryV2.SetRadius(Value);
     end,
 });
 
@@ -899,10 +878,11 @@ KillerVeilGroup:CreateToggle({
 });
 
 KillerVeilGroup:CreateToggle({
-    Name = `Spear AimBot`,
+    Name = `Spear Silent Aim`,
+    Description = "Aims throws at the nearest reachable survivor and selects a clear arc over obstacles.",
     Default = false,
     Callback = function(Value)
-        if Value then KillerModule.SpearAimBot.Enable() else KillerModule.SpearAimBot.Disable() end;
+        if Value then assert(KillerModule.SpearAimBot.Enable(), "Spear Silent Aim is unavailable in this executor") else KillerModule.SpearAimBot.Disable() end;
     end,
 });
 
@@ -1329,6 +1309,16 @@ UtilsGroup:CreateButton({
 local VisualTab = Window:CreateTab({
     Name = `Visual`,
     Icon = `eye`,
+});
+
+local KillerRadiusGroup = VisualTab:CreateGroup({Name = "Killer Radius", Column = "Right"});
+KillerRadiusGroup:CreateToggle({
+    Name = "Killer Attack Radius",
+    Description = "Shows a red dashed area in front of nearby killers.",
+    Default = false,
+    Callback = function(Value)
+        if Value then VisualModule.KillerAttackRadius.Enable() else VisualModule.KillerAttackRadius.Disable() end;
+    end,
 });
 
 --// Effects //--
